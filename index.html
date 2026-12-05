@@ -1,0 +1,568 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Color Vision Screening</title>
+<style>
+  :root{
+    --bg:#F6F8F7; --card:#FFFFFF; --text:#1B2430; --muted:#5C6B73;
+    --accent:#2A9D8F; --accent-dim:#DCEFEC; --border:#E1E7E6;
+    --ok:#0072B2; --no:#D55E00; --chart-rg:#56B4E9; --chart-by:#E69F00;
+    color-scheme: light;
+  }
+  @media (prefers-color-scheme: dark){
+    :root:not([data-theme="light"]){
+      --bg:#10151A; --card:#1A2128; --text:#E8EDF1; --muted:#9AAAB2;
+      --accent:#4FC3B8; --accent-dim:#1E3330; --border:#2A333A;
+      color-scheme: dark;
+    }
+  }
+  :root[data-theme="dark"]{
+    --bg:#10151A; --card:#1A2128; --text:#E8EDF1; --muted:#9AAAB2;
+    --accent:#4FC3B8; --accent-dim:#1E3330; --border:#2A333A;
+    color-scheme: dark;
+  }
+  *{box-sizing:border-box;}
+  html,body{height:100%;}
+  html{scroll-padding-top:env(safe-area-inset-top,0px);}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;
+    padding-top:env(safe-area-inset-top,0px); padding-bottom:env(safe-area-inset-bottom,0px);
+    display:flex; justify-content:center;
+  }
+  .wrap{width:100%; max-width:480px; padding:32px 20px 48px;}
+  h1{font-size:1.4rem; font-weight:650; margin:0 0 4px;}
+  .sub{color:var(--muted); font-size:0.92rem; margin:0 0 28px; line-height:1.5;}
+  .card{
+    background:var(--card); border:1px solid var(--border); border-radius:16px;
+    padding:28px 22px; display:flex; flex-direction:column; align-items:center; gap:18px;
+    box-shadow:0 1px 2px rgba(0,0,0,0.05), 0 12px 32px -16px rgba(0,0,0,0.25);
+  }
+  @keyframes fadeIn{from{opacity:0; transform:translateY(6px);} to{opacity:1; transform:translateY(0);}}
+  .card.fade-in{animation:fadeIn .35s ease;}
+  .axisBar{height:6px; width:100%; max-width:200px; border-radius:3px; margin:2px 0 10px;
+    background:linear-gradient(90deg,#D32F2F 0%,#2E7D32 33%,#1565C0 66%,#F9A825 100%);}
+  .progress{display:flex; gap:6px;}
+  .dot{width:8px; height:8px; border-radius:50%; background:var(--border);}
+  .dot.done{background:var(--accent);}
+  #plateCanvas{border-radius:50%; max-width:100%; height:auto;}
+  .chart-canvas{border-radius:0; max-width:100%; height:auto; display:block;}
+  .row{display:flex; gap:10px; width:100%; flex-wrap:wrap;}
+  .hueTile{display:flex; flex-direction:column; align-items:center; gap:4px; flex:0 0 auto;}
+  .hueSwatch{width:26px; height:40px; border-radius:6px; border:1px solid var(--border);}
+  .hueBtns{display:flex; gap:2px;}
+  .hueBtns button{padding:2px 6px; font-size:0.7rem; border-radius:6px;}
+  input[type=text]{
+    flex:1; padding:12px 14px; border-radius:10px; border:1px solid var(--border);
+    background:var(--bg); color:var(--text); font-size:1rem; min-width:0;
+  }
+  input[type=text]:focus{outline:2px solid var(--accent); outline-offset:1px;}
+  button{
+    appearance:none; border:none; border-radius:10px; padding:12px 18px;
+    background:var(--accent); color:#06231F; font-weight:600; font-size:0.95rem;
+    cursor:pointer;
+  }
+  button:focus-visible{outline:2px solid var(--text); outline-offset:2px;}
+  button.ghost{background:var(--accent-dim); color:var(--accent);}
+  .hint{font-size:0.82rem; color:var(--muted); text-align:center;}
+  .result-title{font-size:1.1rem; font-weight:650; margin:0;}
+  .score{font-size:2.2rem; font-weight:700; color:var(--accent); margin:0;}
+  table{width:100%; border-collapse:collapse; font-size:0.85rem; margin-top:4px;}
+  td,th{padding:6px 4px; border-bottom:1px solid var(--border); text-align:left;}
+  th{color:var(--muted); font-weight:600;}
+  .ok{color:var(--ok); font-weight:600;}
+  .no{color:var(--no); font-weight:600;}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>👁️ Color Vision Screening</h1>
+  <div class="axisBar"></div>
+  <p class="hint" style="margin:0 0 20px; text-align:left;">Screens both red–green and blue–yellow discrimination.</p>
+  <p class="sub" id="intro">A short Ishihara-style test. For each plate, type the number you see, or leave it blank and press Skip if you see nothing.</p>
+  <div class="card" id="app"></div>
+</div>
+<script>
+// --- Test Configuration & Palettes ---
+const STORAGE_KEY = 'color_vision_screening_records_v1';
+
+const plates = [
+  {n: 12, type: 'rg'}, {n: 8, type: 'rg'}, {n: 29, type: 'rg'}, {n: 5, type: 'rg'}, {n: 3, type: 'rg'}, {n: 15, type: 'rg'},
+  {n: 45, type: 'by'}, {n: 96, type: 'by'}, {n: 21, type: 'by'}, {n: 73, type: 'by'}, {n: 42, type: 'by'}, {n: 10, type: 'by'}
+];
+
+const PALETTES = {
+  rg: { bg:['#7CB342','#8BC34A','#9CCC65','#AED581','#C5E1A5'], fg:['#E57373','#EF5350','#E53935','#D32F2F','#C62828'] },
+  by: { bg:['#5C9EE0','#6FA8E8','#4A8ED1','#3E7CC2','#2F65A8'], fg:['#F5D547','#F2C94C','#F7DC6F','#E8B923','#D4A017'] }
+};
+
+// --- Session & Hue Arrangement State ---
+let i = 0;
+const answers = [];
+let demo = { name: '', age: '', gender: '' };
+let currentRecordId = null;
+const HUE_N = 16;
+let hueCaps = [];
+
+// --- Standalone Local Storage Helpers ---
+function loadRecords(){
+  try{
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if(!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  }catch(e){
+    return [];
+  }
+}
+
+function saveRecords(records){
+  try{
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(records));
+    return true;
+  }catch(e){
+    return false;
+  }
+}
+
+function escapeHtml(str){
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+function fadeIn(el){
+  el.classList.remove('fade-in');
+  void el.offsetWidth;
+  el.classList.add('fade-in');
+}
+
+// --- Canvas Rendering (Crisp Retina Bar Charts & Pseudoisochromatic Plates) ---
+function drawBarChart(canvas, items){
+  const logicalW = parseInt(canvas.getAttribute('width'), 10) || 300;
+  const logicalH = parseInt(canvas.getAttribute('height'), 10) || 165;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = logicalW * dpr;
+  canvas.height = logicalH * dpr;
+  canvas.style.width = logicalW + 'px';
+  canvas.style.height = logicalH + 'px';
+
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, logicalW, logicalH);
+
+  const maxVal = Math.max(1, ...items.map(it => it.value));
+  const barW = 64;
+  const gap = (logicalW - barW * items.length) / (items.length + 1);
+  const baseY = logicalH - 30;
+  const topPad = 26;
+  const textColor = getComputedStyle(document.body).color;
+
+  ctx.textAlign = 'center';
+  ctx.font = '600 13px -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+
+  items.forEach((it, idx) => {
+    const x = gap + idx * (barW + gap);
+    const barH = Math.max(4, (baseY - topPad) * (it.value / maxVal));
+    const y = baseY - barH;
+    ctx.fillStyle = it.color;
+    if(ctx.roundRect){
+      ctx.beginPath();
+      ctx.roundRect(x, y, barW, barH, 6);
+      ctx.fill();
+    } else {
+      ctx.fillRect(x, y, barW, barH);
+    }
+    ctx.fillStyle = textColor;
+    ctx.fillText(String(it.value) + (it.unit || ''), x + barW / 2, y - 8);
+    ctx.fillText(it.label, x + barW / 2, baseY + 18);
+  });
+}
+
+function maskFromNumber(num, size){
+  const off = document.createElement('canvas');
+  off.width = size; off.height = size;
+  const octx = off.getContext('2d');
+  octx.fillStyle = '#000'; octx.fillRect(0,0,size,size);
+  octx.fillStyle = '#fff';
+  octx.font = 'bold ' + Math.floor(size*0.62) + 'px sans-serif';
+  octx.textAlign = 'center'; octx.textBaseline = 'middle';
+  octx.fillText(String(num), size/2, size/2 + size*0.02);
+  return octx.getImageData(0,0,size,size).data;
+}
+
+function drawPlate(canvas, num, type){
+  const size = canvas.width;
+  const ctx = canvas.getContext('2d');
+  ctx.clearRect(0,0,size,size);
+  const mask = maskFromNumber(num, size);
+  const pal = PALETTES[type] || PALETTES.rg;
+  const bg = pal.bg;
+  const fg = pal.fg;
+  const cx = size/2, cy = size/2, r = size/2 - 4;
+  for(let k=0; k<900; k++){
+    const ang = Math.random()*Math.PI*2;
+    const rad = r*Math.sqrt(Math.random());
+    const x = cx + rad*Math.cos(ang);
+    const y = cy + rad*Math.sin(ang);
+    const px = Math.floor(x), py = Math.floor(y);
+    if(px<0||py<0||px>=size||py>=size) continue;
+    const idx = (py*size+px)*4;
+    const inside = mask[idx] > 128;
+    const palette = inside ? fg : bg;
+    const color = palette[Math.floor(Math.random()*palette.length)];
+    const dr = 2 + Math.random()*3;
+    ctx.beginPath();
+    ctx.arc(x,y,dr,0,Math.PI*2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+}
+
+// --- Participant Intake & Plate Flow ---
+function renderIntake(){
+  currentRecordId = null;
+  const app = document.getElementById('app');
+  app.innerHTML =
+    '<p class="result-title">Before you start</p>' +
+    '<div class="row"><input type="text" id="nameInput" placeholder="Name"></div>' +
+    '<div class="row"><input type="text" inputmode="numeric" id="ageInput" placeholder="Age"></div>' +
+    '<div class="row"><select id="genderInput" style="flex:1;padding:12px 14px;border-radius:10px;border:1px solid var(--border);background:var(--bg);color:var(--text);font-size:1rem;">' +
+      '<option value="">Gender (optional)</option>' +
+      '<option value="female">Female</option>' +
+      '<option value="male">Male</option>' +
+      '<option value="other">Other / prefer not to say</option>' +
+    '</select></div>' +
+    '<button id="startBtn">Start test</button>';
+  document.getElementById('startBtn').addEventListener('click', () => {
+    demo.name = document.getElementById('nameInput').value.trim();
+    demo.age = document.getElementById('ageInput').value.trim();
+    demo.gender = document.getElementById('genderInput').value;
+    renderPlate();
+  });
+  fadeIn(app);
+}
+
+function renderProgress(){
+  let html = '<div class="progress">';
+  for(let p=0; p<plates.length; p++){
+    html += '<div class="dot' + (p < i ? ' done' : '') + '"></div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function renderPlate(){
+  const app = document.getElementById('app');
+  const typeLabel = plates[i].type === 'by' ? 'Blue–Yellow' : 'Red–Green';
+  app.innerHTML = renderProgress() +
+    '<canvas id="plateCanvas" width="260" height="260"></canvas>' +
+    '<div class="row">' +
+      '<input type="text" inputmode="numeric" id="answerInput" placeholder="Number you see" autofocus>' +
+    '</div>' +
+    '<div class="row">' +
+      '<button class="ghost" id="skipBtn">Skip</button>' +
+      '<button id="submitBtn">Submit</button>' +
+    '</div>' +
+    '<p class="hint">Plate ' + (i+1) + ' of ' + plates.length + ' · ' + typeLabel + '</p>';
+  const canvas = document.getElementById('plateCanvas');
+  drawPlate(canvas, plates[i].n, plates[i].type);
+  const input = document.getElementById('answerInput');
+  input.addEventListener('keydown', e => { if(e.key === 'Enter') submit(); });
+  document.getElementById('submitBtn').addEventListener('click', submit);
+  document.getElementById('skipBtn').addEventListener('click', () => { recordAnswer(''); });
+  fadeIn(app);
+}
+
+function submit(){
+  const val = document.getElementById('answerInput').value.trim();
+  recordAnswer(val);
+}
+
+function recordAnswer(val){
+  answers.push(val);
+  i++;
+  if(i < plates.length){ renderPlate(); } else { renderResults(); }
+}
+
+// --- Screening Results & Local Persistence ---
+function renderResults(){
+  document.getElementById('intro').textContent = 'Screening complete.';
+  const diagStart = 1;
+  let correct = 0, rgCorrect = 0, rgTotal = 0, byCorrect = 0, byTotal = 0;
+  let rows = '';
+  for(let p=0; p<plates.length; p++){
+    const isMatch = answers[p] === String(plates[p].n);
+    if(p >= diagStart){
+      if(isMatch) correct++;
+      if(plates[p].type === 'by'){ byTotal++; if(isMatch) byCorrect++; }
+      else { rgTotal++; if(isMatch) rgCorrect++; }
+    }
+    const tag = plates[p].type === 'by' ? 'B-Y' : 'R-G';
+    const safeAns = answers[p] ? escapeHtml(answers[p]) : '—';
+    rows += '<tr><td>Plate ' + (p+1) + ' <span class="hint">(' + tag + ')</span></td><td>' + safeAns + '</td>' +
+      '<td class="' + (isMatch ? 'ok' : 'no') + '">' + (isMatch ? '✓ Match' : '✗ No match') + '</td></tr>';
+  }
+  const diagTotal = plates.length - diagStart;
+  const score = correct / diagTotal;
+  let verdict;
+  if(score >= 0.8) verdict = 'Normal color vision likely';
+  else if(score >= 0.4) verdict = 'Possible color vision deficiency';
+  else verdict = 'Possible significant color vision deficiency';
+  const rgPct = rgTotal ? Math.round(rgCorrect/rgTotal*100) : 0;
+  const byPct = byTotal ? Math.round(byCorrect/byTotal*100) : 0;
+
+  const app = document.getElementById('app');
+  app.innerHTML =
+    '<p class="result-title">Result</p>' +
+    '<p class="score">' + correct + ' / ' + diagTotal + '</p>' +
+    '<p class="hint">' + verdict + ' — this is a screening demo, not a clinical diagnosis.</p>' +
+    '<canvas id="resultChart" class="chart-canvas" width="300" height="165"></canvas>' +
+    '<p class="hint" id="saveStatus">Saving your result…</p>' +
+    '<table><thead><tr><th>Plate</th><th>Your answer</th><th>Outcome</th></tr></thead><tbody>' + rows + '</tbody></table>' +
+    '<div class="row"><button class="ghost" id="viewDataBtn">View collected data</button><button id="continueHueBtn">Hue test →</button><button class="ghost" id="restartBtn">Run again</button></div>' +
+    '<div class="hint" id="aggregateBox"></div>';
+  drawBarChart(document.getElementById('resultChart'), [
+    {label:'Red-Green', value: rgPct, unit:'%', color:'#56B4E9'},
+    {label:'Blue-Yellow', value: byPct, unit:'%', color:'#E69F00'}
+  ]);
+  document.getElementById('continueHueBtn').addEventListener('click', renderHueIntro);
+  document.getElementById('restartBtn').addEventListener('click', () => {
+    i = 0; answers.length = 0;
+    document.getElementById('intro').textContent = 'A short Ishihara-style test. For each plate, type the number you see, or leave it blank and press Skip if you see nothing.';
+    renderIntake();
+  });
+  document.getElementById('viewDataBtn').addEventListener('click', loadAggregate);
+
+  const saved = saveResult(correct, diagTotal, verdict, rgPct, byPct);
+  const s = document.getElementById('saveStatus');
+  if(s){
+    s.textContent = saved
+      ? 'Saved to local browser dataset (this device).'
+      : 'Could not save to local storage (your result is shown above only).';
+  }
+  fadeIn(app);
+}
+
+function saveResult(correct, diagTotal, verdict, rgPct, byPct){
+  const records = loadRecords();
+  const id = 'rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+  currentRecordId = id;
+  records.push({
+    id: id,
+    name: demo.name,
+    age: demo.age,
+    gender: demo.gender,
+    answers: answers.slice(),
+    correct: correct,
+    total: diagTotal,
+    rgPct: rgPct,
+    byPct: byPct,
+    verdict: verdict,
+    ts: Date.now()
+  });
+  return saveRecords(records);
+}
+
+// --- Hue Arrangement Test ---
+function buildHueCaps(){
+  hueCaps = [];
+  for(let k=0;k<HUE_N;k++){
+    const hue = Math.round(k * (360/HUE_N));
+    hueCaps.push({value:k, hue:hue, color:'hsl('+hue+',70%,55%)'});
+  }
+  for(let k=HUE_N-2; k>1; k--){
+    const j = 1 + Math.floor(Math.random()*(k-1));
+    const tmp = hueCaps[k]; hueCaps[k] = hueCaps[j]; hueCaps[j] = tmp;
+  }
+}
+
+function renderHueIntro(){
+  const app = document.getElementById('app');
+  app.innerHTML =
+    '<p class="result-title">Hue Arrangement Test</p>' +
+    '<p class="hint">Loosely modeled on the Farnsworth-Munsell 100 Hue Test. Arrange the tiles into a smooth color sequence between the two fixed ends, using the arrows under each tile.</p>' +
+    '<button id="hueStartBtn">Start hue test</button>';
+  document.getElementById('hueStartBtn').addEventListener('click', () => {
+    buildHueCaps();
+    renderHueTest();
+  });
+  fadeIn(app);
+}
+
+function renderHueTest(){
+  const app = document.getElementById('app');
+  let html = '<p class="result-title">Hue Arrangement Test</p>' +
+    '<div class="row" style="overflow-x:auto; flex-wrap:nowrap; padding:4px 0;">';
+  hueCaps.forEach((cap, idx) => {
+    const locked = (idx === 0 || idx === HUE_N - 1);
+    html += '<div class="hueTile">' +
+      '<div class="hueSwatch" style="background:' + cap.color + ';"></div>' +
+      (locked ? '<div style="height:22px;"></div>' :
+        '<div class="hueBtns">' +
+        '<button data-idx="'+idx+'" data-dir="-1" class="ghost hueMove">‹</button>' +
+        '<button data-idx="'+idx+'" data-dir="1" class="ghost hueMove">›</button>' +
+        '</div>') +
+      '</div>';
+  });
+  html += '</div><button id="hueScoreBtn">Score arrangement</button>';
+  app.innerHTML = html;
+  document.querySelectorAll('.hueMove').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const idx = parseInt(btn.getAttribute('data-idx'), 10);
+      const dir = parseInt(btn.getAttribute('data-dir'), 10);
+      const target = idx + dir;
+      if(target <= 0 || target >= HUE_N - 1) return;
+      const tmp = hueCaps[idx]; hueCaps[idx] = hueCaps[target]; hueCaps[target] = tmp;
+      renderHueTest();
+    });
+  });
+  document.getElementById('hueScoreBtn').addEventListener('click', scoreHue);
+}
+
+function scoreHue(){
+  let tes = 0, rgError = 0, byError = 0;
+  for(let p=1; p<HUE_N-1; p++){
+    const raw = Math.abs(hueCaps[p+1].value - hueCaps[p-1].value) - 2;
+    const e = Math.max(0, raw);
+    tes += e;
+    const hue = hueCaps[p].hue;
+    const nearRG = (hue <= 15 || hue >= 345) || (hue >= 165 && hue <= 195);
+    const nearBY = (hue >= 75 && hue <= 105) || (hue >= 255 && hue <= 285);
+    if(nearRG) rgError += e;
+    if(nearBY) byError += e;
+  }
+  renderHueResult(tes, rgError, byError);
+}
+
+function renderHueResult(tes, rgError, byError){
+  let axisNote;
+  if(rgError === 0 && byError === 0) axisNote = 'No elevated error on either axis.';
+  else if(rgError > byError * 1.3) axisNote = 'Error concentrated near red/cyan hues — a pattern associated with reduced red-green discrimination.';
+  else if(byError > rgError * 1.3) axisNote = 'Error concentrated near blue/yellow hues — a pattern associated with reduced blue-yellow discrimination.';
+  else axisNote = 'Error spread fairly evenly across hues.';
+
+  const app = document.getElementById('app');
+  app.innerHTML =
+    '<p class="result-title">Hue Test Result</p>' +
+    '<p class="score">' + tes + '</p>' +
+    '<p class="hint">Total Error Score (lower is better — 0 is a perfect arrangement).</p>' +
+    '<canvas id="hueChart" class="chart-canvas" width="260" height="165"></canvas>' +
+    '<p class="hint">' + axisNote + '</p>' +
+    '<p class="hint" style="color:var(--no);"><strong>Disclaimer:</strong> This is a simplified, unvalidated demo loosely inspired by the Farnsworth-Munsell 100 Hue Test. It is not a clinical instrument and cannot diagnose a color vision deficiency. If you have concerns about your color vision, please take an official Farnsworth-Munsell 100 Hue Test or see an eye care professional.</p>' +
+    '<p class="hint" id="hueSaveStatus">Saving…</p>' +
+    '<button id="hueDoneBtn">Finish</button>';
+  drawBarChart(document.getElementById('hueChart'), [
+    {label:'Red-Green', value: rgError, color:'#56B4E9'},
+    {label:'Blue-Yellow', value: byError, color:'#E69F00'}
+  ]);
+  document.getElementById('hueDoneBtn').addEventListener('click', () => {
+    i = 0;
+    answers.length = 0;
+    renderIntake();
+  });
+
+  const saved = saveHueResult(tes, rgError, byError, axisNote);
+  const s = document.getElementById('hueSaveStatus');
+  if(s){
+    s.textContent = saved
+      ? 'Hue score saved to local browser dataset.'
+      : 'Could not save the hue result to local storage.';
+  }
+  fadeIn(app);
+}
+
+function saveHueResult(tes, rgError, byError, axisNote){
+  const records = loadRecords();
+  if(currentRecordId){
+    const idx = records.findIndex(r => r.id === currentRecordId);
+    if(idx !== -1){
+      records[idx] = Object.assign({}, records[idx], {
+        hueTES: tes, hueRGError: rgError, hueBYError: byError, hueAxisNote: axisNote
+      });
+      return saveRecords(records);
+    }
+  }
+  const id = 'rec_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+  currentRecordId = id;
+  records.push({
+    id: id,
+    name: demo.name, age: demo.age, gender: demo.gender,
+    hueTES: tes, hueRGError: rgError, hueBYError: byError, hueAxisNote: axisNote,
+    ts: Date.now()
+  });
+  return saveRecords(records);
+}
+
+// --- Local Dataset Summary, CSV Export & Clear ---
+function loadAggregate(){
+  const el = document.getElementById('aggregateBox');
+  if(!el) return;
+  const docs = loadRecords();
+  if(docs.length === 0){
+    el.textContent = 'No responses stored locally yet.';
+    return;
+  }
+  let sum = 0, scored = 0;
+  docs.forEach(data => {
+    if(data.correct != null && data.total){
+      sum += (data.correct / data.total);
+      scored++;
+    }
+  });
+  const avg = scored ? (sum / scored * 100).toFixed(1) : 'n/a';
+  el.innerHTML =
+    docs.length + ' local response(s) stored — average ' + avg + '% on diagnostic plates.' +
+    '<div class="row" style="margin-top:8px;">' +
+      '<button class="ghost" id="exportBtn">Export CSV</button>' +
+      '<button class="ghost" id="clearDataBtn">Clear local data</button>' +
+    '</div>';
+  document.getElementById('exportBtn').addEventListener('click', exportCSV);
+  document.getElementById('clearDataBtn').addEventListener('click', () => {
+    localStorage.removeItem(STORAGE_KEY);
+    el.textContent = 'Local dataset cleared.';
+  });
+}
+
+function exportCSV(){
+  const el = document.getElementById('aggregateBox');
+  try{
+    const docs = loadRecords();
+    if(docs.length === 0){
+      if(el) el.textContent = 'No responses to export.';
+      return;
+    }
+    const headers = ['id','name','age','gender','correct','total','rgPct','byPct','verdict','hueTES','hueRGError','hueBYError','hueAxisNote','ts'];
+    let csv = headers.join(',') + '\n';
+    docs.forEach(r => {
+      const row = headers.map(h => {
+        let v = r[h];
+        if(v === undefined || v === null) v = '';
+        v = String(v).replace(/"/g, '""');
+        return '"' + v + '"';
+      });
+      csv += row.join(',') + '\n';
+    });
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = 'color_vision_dataset.csv';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    if(el) el.textContent = 'Exported ' + docs.length + ' response(s) as color_vision_dataset.csv.';
+  }catch(e){
+    if(el) el.textContent = 'Export failed.';
+  }
+}
+
+renderIntake();
+</script>
+</body>
+</html>
